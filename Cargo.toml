@@ -1,6 +1,6 @@
 [package]
 name = "rdiskinfo"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Cross-protocol Linux & Windows S.M.A.R.T. and disk diagnostics viewer inspired by CrystalDiskInfo and QDiskInfo"
 license = "GPL-3.0-or-later"
@@ -36,3 +36,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"

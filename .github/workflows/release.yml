@@ -114,26 +114,52 @@ jobs:
           if (-not $smartctl) { throw "smartctl.exe not found after choco install" }
           echo "SMARTCTL_EXE=$smartctl" >> $env:GITHUB_ENV
 
-      - name: Package Windows release archive
+      - name: Package Windows release archive and installer
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           $stage = "rdiskinfo-$tag-x86_64-windows"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\release\rdiskinfo.exe" "$stage\"
           Copy-Item "$env:SMARTCTL_EXE" "$stage\smartctl.exe"
           Copy-Item "README.md", "LICENSE" "$stage\"
           Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
-          $hash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
+          $zipHash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
 
-      - name: Upload Windows build artifact
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after Inno Setup install" }
+          $stageAbs = (Resolve-Path $stage).Path
+          $outAbs = (Get-Location).Path
+          & $iscc "/DAppVersion=$ver" "/DStageDir=$stageAbs" "/DOutputDir=$outAbs" "dist\rdiskinfo.iss"
+          $setupExe = "RDiskInfo-Setup-$ver-x64.exe"
+          $setupHash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLower()
+          "$setupHash  $setupExe" | Out-File -Encoding ascii "$setupExe.sha256"
+
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rdiskinfo-windows-release-archive
           path: |
             rdiskinfo-*-x86_64-windows.zip
             rdiskinfo-*-x86_64-windows.zip.sha256
+            RDiskInfo-Setup-*-x64.exe
+            RDiskInfo-Setup-*-x64.exe.sha256
 
       - name: Attach Windows assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -143,4 +169,6 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" `
             rdiskinfo-*-x86_64-windows.zip `
             rdiskinfo-*-x86_64-windows.zip.sha256 `
+            RDiskInfo-Setup-*-x64.exe `
+            RDiskInfo-Setup-*-x64.exe.sha256 `
             --clobber

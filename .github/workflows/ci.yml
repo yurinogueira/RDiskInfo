@@ -158,9 +158,40 @@ jobs:
           python -m json.tool smoke.json | Out-Null
           Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
 
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after Inno Setup install" }
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $stageAbs = (Resolve-Path "rdiskinfo-windows-x86_64").Path
+          $outAbs = (Get-Location).Path
+          & $iscc "/DAppVersion=$ver" "/DStageDir=$stageAbs" "/DOutputDir=$outAbs" "dist\rdiskinfo.iss"
+
       - name: Upload Windows portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: rdiskinfo-windows-x86_64
+          name: rdiskinfo-windows-x86_64-portable
           path: rdiskinfo-windows-x86_64.zip
+          retention-days: 7
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdiskinfo-windows-x86_64-installer
+          path: RDiskInfo-Setup-*-x64.exe
           retention-days: 7
