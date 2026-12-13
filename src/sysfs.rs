@@ -1,9 +1,13 @@
 use crate::model::{BlockIoStats, PartitionInfo, SysfsInfo, TempSensor};
-use serde_json::Value;
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+use serde_json::Value;
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 #[derive(Debug, Clone)]
@@ -15,6 +19,7 @@ pub struct BlockDeviceBundle {
     pub hwmon_sensors: Vec<TempSensor>,
 }
 
+#[cfg(target_os = "linux")]
 pub fn collect_block_devices() -> HashMap<String, BlockDeviceBundle> {
     let mut map = HashMap::new();
     let lsblk_json = run_lsblk();
@@ -82,24 +87,30 @@ pub fn is_raid_controller_dev_type(dev_type: &str) -> bool {
     })
 }
 
-/// Match a smartctl device node (`/dev/nvme0`, `/dev/nvme0n1`, `/dev/sda`) to our bundle map.
+/// Match a smartctl device node (`/dev/nvme0`, `/dev/nvme0n1`, `/dev/sda`, `/dev/pd0`, `\\.\PhysicalDrive0`)
+/// to our bundle map.
 pub fn find_bundle_for_device<'a>(
     bundles: &'a HashMap<String, BlockDeviceBundle>,
     device_node: &str,
 ) -> Option<&'a BlockDeviceBundle> {
-    if device_node.starts_with("/dev/bus/") || !device_node.starts_with("/dev/") {
+    let is_win_phys = device_node.starts_with(r"\\.\PhysicalDrive")
+        || device_node.starts_with(r"\\.\physicaldrive");
+    if device_node.starts_with("/dev/bus/") || (!device_node.starts_with("/dev/") && !is_win_phys) {
         return None;
     }
     if let Some(b) = bundles.get(device_node) {
         return Some(b);
     }
-    let short = device_node.rsplit('/').next().unwrap_or(device_node);
+    let short = device_node
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(device_node);
     let ctrl_short = nvme_controller_name(short);
     for b in bundles.values() {
-        if b.block_name == short || b.smart_device_node == device_node {
+        if b.block_name.eq_ignore_ascii_case(short) || b.smart_device_node == device_node {
             return Some(b);
         }
-        if b.smart_device_node.rsplit('/').next() == Some(short) {
+        if b.smart_device_node.rsplit(['/', '\\']).next() == Some(short) {
             return Some(b);
         }
         if let Some(ref c) = ctrl_short
@@ -125,6 +136,75 @@ pub fn find_bundle_for_smart_device<'a>(
     find_bundle_for_device(bundles, device_node)
 }
 
+fn normalize_serial(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+pub fn parse_windows_drive_index(device_node: &str) -> Option<u32> {
+    if let Some(rest) = device_node
+        .strip_prefix(r"\\.\PhysicalDrive")
+        .or_else(|| device_node.strip_prefix(r"\\.\physicaldrive"))
+        .or_else(|| device_node.strip_prefix("/dev/pd"))
+        && !rest.is_empty()
+        && rest.chars().all(|c| c.is_ascii_digit())
+    {
+        return rest.parse::<u32>().ok();
+    }
+    if let Some(rest) = device_node.strip_prefix("/dev/sd")
+        && rest.len() == 1
+    {
+        let b = rest.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some((b - b'a') as u32);
+        }
+    }
+    None
+}
+
+/// Extended bundle matcher used on Windows (or fallback) that matches by device node first,
+/// then by normalized serial number, then by Windows physical drive index.
+pub fn find_bundle_for_disk<'a>(
+    bundles: &'a HashMap<String, BlockDeviceBundle>,
+    device_node: &str,
+    dev_type: &str,
+    serial: Option<&str>,
+) -> Option<&'a BlockDeviceBundle> {
+    if device_node.starts_with("/dev/bus/") || is_raid_controller_dev_type(dev_type) {
+        return None;
+    }
+    if let Some(b) = find_bundle_for_smart_device(bundles, device_node, dev_type) {
+        return Some(b);
+    }
+    if let Some(ser) = serial {
+        let norm = normalize_serial(ser);
+        if norm.len() >= 4 {
+            for b in bundles.values() {
+                if let Some(ref b_ser) = b.sysfs.lsblk_serial
+                    && normalize_serial(b_ser) == norm
+                {
+                    return Some(b);
+                }
+            }
+        }
+    }
+    if let Some(idx) = parse_windows_drive_index(device_node) {
+        let expected_block = format!("PhysicalDrive{}", idx);
+        let expected_pd = format!("/dev/pd{}", idx);
+        for b in bundles.values() {
+            if b.block_name.eq_ignore_ascii_case(&expected_block)
+                || b.smart_device_node == expected_pd
+            {
+                return Some(b);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn is_virtual_block(name: &str, dev_type: &str) -> bool {
     name.starts_with("zram")
         || name.starts_with("loop")
@@ -148,6 +228,7 @@ pub fn nvme_controller_name(block_name: &str) -> Option<String> {
     Some(block_name[..4 + digits_len].to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn resolve_smart_device_node(block_name: &str) -> String {
     if let Some(ctrl) = nvme_controller_name(block_name) {
         return format!("/dev/{}", ctrl);
@@ -155,6 +236,7 @@ fn resolve_smart_device_node(block_name: &str) -> String {
     format!("/dev/{}", block_name)
 }
 
+#[cfg(target_os = "linux")]
 fn run_lsblk() -> String {
     let out = Command::new("lsblk")
         .env("LC_ALL", "C")
@@ -171,6 +253,7 @@ fn run_lsblk() -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct LsblkDisk {
     name: String,
     part_type: String,
@@ -178,6 +261,7 @@ struct LsblkDisk {
     sysfs_base: SysfsInfo,
 }
 
+#[cfg(target_os = "linux")]
 fn parse_lsblk_json(json_str: &str) -> Vec<LsblkDisk> {
     let Ok(val) = serde_json::from_str::<Value>(json_str) else {
         return Vec::new();
@@ -244,6 +328,7 @@ fn parse_lsblk_json(json_str: &str) -> Vec<LsblkDisk> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn parse_children(children_val: Option<&Value>) -> Vec<PartitionInfo> {
     let Some(arr) = children_val.and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -256,6 +341,7 @@ fn parse_children(children_val: Option<&Value>) -> Vec<PartitionInfo> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn build_partition_info(node: &Value, children: Vec<PartitionInfo>) -> PartitionInfo {
     let name = node
         .get("name")
@@ -305,6 +391,7 @@ fn build_partition_info(node: &Value, children: Vec<PartitionInfo>) -> Partition
     }
 }
 
+#[cfg(target_os = "linux")]
 fn parse_mountpoints(node: &Value) -> Vec<String> {
     node.get("mountpoints")
         .and_then(|m| m.as_array())
@@ -317,11 +404,13 @@ fn parse_mountpoints(node: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 fn json_size_u64(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
 }
 
+#[cfg(target_os = "linux")]
 fn query_statvfs(mountpoint: &str) -> Option<(u64, u64, u64)> {
     let c_path = CString::new(mountpoint).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -341,6 +430,7 @@ fn query_statvfs(mountpoint: &str) -> Option<(u64, u64, u64)> {
     Some((total, used, avail))
 }
 
+#[cfg(target_os = "linux")]
 fn read_sysfs_for_block(block_name: &str, mut info: SysfsInfo) -> (SysfsInfo, Vec<TempSensor>) {
     let block_dir = PathBuf::from("/sys/block").join(block_name);
     let queue_dir = block_dir.join("queue");
@@ -429,6 +519,7 @@ fn read_sysfs_for_block(block_name: &str, mut info: SysfsInfo) -> (SysfsInfo, Ve
     (info, sensors)
 }
 
+#[cfg(target_os = "linux")]
 fn read_pci_info(pci_dir: &Path, info: &mut SysfsInfo) {
     if let Ok(canon) = fs::canonicalize(pci_dir)
         && let Some(bdf) = canon.file_name().and_then(|s| s.to_str())
@@ -601,4 +692,327 @@ fn read_trimmed(path: &Path) -> Option<String> {
 
 fn read_u64(path: &Path) -> Option<u64> {
     read_trimmed(path)?.parse::<u64>().ok()
+}
+
+#[cfg(target_os = "windows")]
+pub fn collect_block_devices() -> HashMap<String, BlockDeviceBundle> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, DRIVE_FIXED, DRIVE_REMOVABLE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
+        OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        BusTypeAta, BusTypeAtapi, BusTypeNvme, BusTypeRAID, BusTypeSas, BusTypeSata, BusTypeScsi,
+        BusTypeUsb, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+        STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+    };
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        OsString::from(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn read_c_str(buf: &[u8], offset: u32) -> Option<String> {
+        if offset == 0 {
+            return None;
+        }
+        let start = offset as usize;
+        if start >= buf.len() {
+            return None;
+        }
+        let end = buf[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|p| start + p)
+            .unwrap_or(buf.len());
+        let s = String::from_utf8_lossy(&buf[start..end]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let mut partitions_by_drive: HashMap<u32, Vec<PartitionInfo>> = HashMap::new();
+
+    // 1. Enumerate logical drive letters (C:\, D:\, ...) and map each to its PhysicalDriveN
+    let mut drives_buf = vec![0u16; 512];
+    let needed =
+        unsafe { GetLogicalDriveStringsW(drives_buf.len() as u32, drives_buf.as_mut_ptr()) };
+    if needed > 0 && (needed as usize) <= drives_buf.len() {
+        let slice = &drives_buf[..needed as usize];
+        for root_w in slice.split(|&c| c == 0).filter(|s| !s.is_empty()) {
+            let root_str = String::from_utf16_lossy(root_w);
+            let mut root_z = root_w.to_vec();
+            root_z.push(0);
+            let dtype = unsafe { GetDriveTypeW(root_z.as_ptr()) };
+            if dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE {
+                continue;
+            }
+            let letter = root_str.trim_end_matches('\\');
+            let vol_path = to_wide_z(&format!(r"\\.\{}", letter));
+            let vol_handle = unsafe {
+                CreateFileW(
+                    vol_path.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if vol_handle == INVALID_HANDLE_VALUE || vol_handle.is_null() {
+                continue;
+            }
+            let _guard = HandleGuard(vol_handle);
+
+            let mut dev_num: STORAGE_DEVICE_NUMBER = unsafe { std::mem::zeroed() };
+            let mut returned: u32 = 0;
+            let ok = unsafe {
+                DeviceIoControl(
+                    vol_handle,
+                    IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                    std::ptr::null(),
+                    0,
+                    (&mut dev_num as *mut STORAGE_DEVICE_NUMBER).cast(),
+                    std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                continue;
+            }
+
+            let mut vol_name = [0u16; 261];
+            let mut fs_name = [0u16; 261];
+            let (label, fstype) = unsafe {
+                if GetVolumeInformationW(
+                    root_z.as_ptr(),
+                    vol_name.as_mut_ptr(),
+                    vol_name.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    fs_name.as_mut_ptr(),
+                    fs_name.len() as u32,
+                ) != 0
+                {
+                    let lbl = {
+                        let len = vol_name.iter().position(|&c| c == 0).unwrap_or(0);
+                        let s = String::from_utf16_lossy(&vol_name[..len])
+                            .trim()
+                            .to_string();
+                        if s.is_empty() { None } else { Some(s) }
+                    };
+                    let fs = {
+                        let len = fs_name.iter().position(|&c| c == 0).unwrap_or(0);
+                        let s = String::from_utf16_lossy(&fs_name[..len]).trim().to_string();
+                        if s.is_empty() { None } else { Some(s) }
+                    };
+                    (lbl, fs)
+                } else {
+                    (None, None)
+                }
+            };
+
+            let mut avail_bytes: u64 = 0;
+            let mut total_bytes: u64 = 0;
+            let mut free_bytes: u64 = 0;
+            let (fs_total, fs_used, fs_avail) = unsafe {
+                if GetDiskFreeSpaceExW(
+                    root_z.as_ptr(),
+                    &mut avail_bytes,
+                    &mut total_bytes,
+                    &mut free_bytes,
+                ) != 0
+                {
+                    (
+                        Some(total_bytes),
+                        Some(total_bytes.saturating_sub(free_bytes)),
+                        Some(avail_bytes),
+                    )
+                } else {
+                    (None, None, None)
+                }
+            };
+
+            partitions_by_drive
+                .entry(dev_num.DeviceNumber)
+                .or_default()
+                .push(PartitionInfo {
+                    name: letter.to_string(),
+                    path: format!(r"\\.\{}", letter),
+                    part_type: "part".to_string(),
+                    size_bytes: fs_total.unwrap_or(0),
+                    fstype,
+                    label,
+                    partlabel: None,
+                    uuid: None,
+                    mountpoints: vec![root_str],
+                    fs_total_bytes: fs_total,
+                    fs_used_bytes: fs_used,
+                    fs_avail_bytes: fs_avail,
+                    children: Vec::new(),
+                });
+        }
+    }
+
+    // 2. Probe \\.\PhysicalDrive0 .. \\.\PhysicalDrive31
+    let mut map = HashMap::new();
+    for idx in 0..32u32 {
+        let block_name = format!("PhysicalDrive{}", idx);
+        let win_path = format!(r"\\.\{}", block_name);
+        let wide_path = to_wide_z(&win_path);
+        let handle = unsafe {
+            CreateFileW(
+                wide_path.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            continue;
+        }
+        let _guard = HandleGuard(handle);
+
+        let mut query: STORAGE_PROPERTY_QUERY = unsafe { std::mem::zeroed() };
+        query.PropertyId = StorageDeviceProperty;
+        query.QueryType = PropertyStandardQuery;
+        let mut out_buf = vec![0u8; 4096];
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                (&query as *const STORAGE_PROPERTY_QUERY).cast(),
+                std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                out_buf.as_mut_ptr().cast(),
+                out_buf.len() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+
+        let mut sysfs = SysfsInfo {
+            block_name: Some(block_name.clone()),
+            ..Default::default()
+        };
+
+        if ok != 0 && (returned as usize) >= std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+            let desc = unsafe { &*(out_buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()) };
+            let slice = &out_buf[..(returned as usize).min(out_buf.len())];
+            let vendor = read_c_str(slice, desc.VendorIdOffset);
+            let product = read_c_str(slice, desc.ProductIdOffset);
+            let rev = read_c_str(slice, desc.ProductRevisionOffset);
+            let serial = read_c_str(slice, desc.SerialNumberOffset);
+
+            sysfs.vendor = vendor.clone();
+            sysfs.lsblk_model = match (vendor, product) {
+                (Some(v), Some(p))
+                    if !p.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) =>
+                {
+                    Some(format!("{} {}", v, p))
+                }
+                (_, Some(p)) => Some(p),
+                (Some(v), None) => Some(v),
+                (None, None) => None,
+            };
+            sysfs.lsblk_firmware = rev;
+            sysfs.lsblk_serial = serial;
+            sysfs.removable = desc.RemovableMedia != 0;
+            sysfs.hotplug = desc.BusType == BusTypeUsb;
+            sysfs.lsblk_tran = match desc.BusType {
+                x if x == BusTypeNvme => Some("nvme".to_string()),
+                x if x == BusTypeSata || x == BusTypeAta || x == BusTypeAtapi => {
+                    Some("sata".to_string())
+                }
+                x if x == BusTypeUsb => Some("usb".to_string()),
+                x if x == BusTypeSas => Some("sas".to_string()),
+                x if x == BusTypeScsi => Some("scsi".to_string()),
+                x if x == BusTypeRAID => Some("raid".to_string()),
+                _ => None,
+            };
+        }
+
+        let mut partitions = partitions_by_drive.remove(&idx).unwrap_or_default();
+        partitions.sort_by(|a, b| a.name.cmp(&b.name));
+
+        // Try reading physical disk length (works when elevated; falls back to partition sum)
+        let read_handle = unsafe {
+            CreateFileW(
+                wide_path.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if read_handle != INVALID_HANDLE_VALUE && !read_handle.is_null() {
+            let _read_guard = HandleGuard(read_handle);
+            let mut disk_len: i64 = 0;
+            let mut len_ret: u32 = 0;
+            let len_ok = unsafe {
+                DeviceIoControl(
+                    read_handle,
+                    IOCTL_DISK_GET_LENGTH_INFO,
+                    std::ptr::null(),
+                    0,
+                    (&mut disk_len as *mut i64).cast(),
+                    std::mem::size_of::<i64>() as u32,
+                    &mut len_ret,
+                    std::ptr::null_mut(),
+                )
+            };
+            if len_ok != 0 && disk_len > 0 {
+                sysfs.lsblk_size_bytes = Some(disk_len as u64);
+            }
+        }
+        if sysfs.lsblk_size_bytes.is_none() && !partitions.is_empty() {
+            let sum: u64 = partitions.iter().filter_map(|p| p.fs_total_bytes).sum();
+            if sum > 0 {
+                sysfs.lsblk_size_bytes = Some(sum);
+            }
+        }
+
+        let smart_device_node = format!("/dev/pd{}", idx);
+        map.insert(
+            smart_device_node.clone(),
+            BlockDeviceBundle {
+                block_name,
+                smart_device_node,
+                partitions,
+                sysfs,
+                hwmon_sensors: Vec::new(),
+            },
+        );
+    }
+
+    map
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn collect_block_devices() -> HashMap<String, BlockDeviceBundle> {
+    HashMap::new()
 }

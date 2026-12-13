@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 use rdiskinfo::config::{AppConfig, ThemeKind};
 use rdiskinfo::export::format_full_report;
 use rdiskinfo::i18n::{LanguageChoice, Strings};
@@ -10,6 +15,20 @@ use std::sync::Arc;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    #[cfg(target_os = "windows")]
+    if args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--cli" | "--json" | "--help" | "-h" | "--ascii-view" | "--privileged-helper"
+        )
+    }) {
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
 
     if args.iter().any(|a| a == "--privileged-helper") {
         let code = run_privileged_helper();
@@ -133,16 +152,16 @@ fn main() {
 
 fn print_help() {
     println!(
-        "RDiskInfo v{} - S.M.A.R.T. & Disk Information Tool for Linux\n\n\
+        "RDiskInfo v{} - S.M.A.R.T. & Disk Information Tool for Linux & Windows\n\n\
          USAGE:\n\
            rdiskinfo [OPTIONS]\n\n\
          OPTIONS:\n\
            --cli                 Print comprehensive disk report to stdout and exit\n\
            --json                Print full JSON scan report to stdout and exit\n\
-           --no-elevate          Do not automatically prompt for pkexec elevation\n\
+           --no-elevate          Do not automatically prompt for pkexec / UAC elevation\n\
            --theme <NAME>        Theme: light | dark | blue | sakura | sakura-night | cyber\n\
            --lang <CODE>         Language: auto | en | pt-br | es | fr | de | it | ja | zh-cn\n\
-           --ascii-view <DEV>    Print raw binary SMART/Identify data (requires root)\n\
+           --ascii-view <DEV>    Print raw binary SMART/Identify data (requires admin/root)\n\
            -h, --help            Show this help message",
         env!("CARGO_PKG_VERSION")
     );

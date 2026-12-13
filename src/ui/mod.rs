@@ -1340,6 +1340,7 @@ pub fn build_app_icon() -> egui::IconData {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn sync_user_desktop_integration() {
     if crate::privilege::is_root() {
         return;
@@ -1399,6 +1400,9 @@ pub fn sync_user_desktop_integration() {
         }
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn sync_user_desktop_integration() {}
 
 fn load_texture_from_path(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     let img = image::open(path).ok()?.to_rgba8();

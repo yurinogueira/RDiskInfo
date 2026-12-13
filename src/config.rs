@@ -138,16 +138,31 @@ impl AppConfig {
     }
 
     pub fn config_path() -> Option<PathBuf> {
-        if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
-            let p = PathBuf::from(xdg).join("rdiskinfo").join("config.json");
-            return Some(p);
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(appdata) = env::var_os("APPDATA") {
+                return Some(PathBuf::from(appdata).join("rdiskinfo").join("config.json"));
+            }
+            return env::var_os("USERPROFILE").map(|home| {
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("rdiskinfo")
+                    .join("config.json")
+            });
         }
-        env::var_os("HOME").map(|h| {
-            PathBuf::from(h)
-                .join(".config")
-                .join("rdiskinfo")
-                .join("config.json")
-        })
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
+                let p = PathBuf::from(xdg).join("rdiskinfo").join("config.json");
+                return Some(p);
+            }
+            env::var_os("HOME").map(|h| {
+                PathBuf::from(h)
+                    .join(".config")
+                    .join("rdiskinfo")
+                    .join("config.json")
+            })
+        }
     }
 
     pub fn load() -> Self {

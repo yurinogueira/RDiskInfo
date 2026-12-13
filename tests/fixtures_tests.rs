@@ -20,8 +20,8 @@ use rdiskinfo::smartctl::{
 };
 use rdiskinfo::sysfs::{
     BlockDeviceBundle, find_ata_link_speed_with_class_dir, find_bundle_for_device,
-    find_bundle_for_smart_device, is_raid_controller_dev_type, nvme_controller_name,
-    parse_block_stat, read_hwmon_sensors,
+    find_bundle_for_disk, find_bundle_for_smart_device, is_raid_controller_dev_type,
+    nvme_controller_name, parse_block_stat, parse_windows_drive_index, read_hwmon_sensors,
 };
 use rdiskinfo::theme::ThemePalette;
 use rdiskinfo::ui::{
@@ -1793,4 +1793,73 @@ fn test_ata_security_bitmask_unknown_temp_thresholds_and_selftest_error_distinct
     assert_eq!(icon.width, 512);
     assert_eq!(icon.height, 512);
     assert_eq!(icon.rgba.len(), 512 * 512 * 4);
+}
+
+#[test]
+fn test_windows_portability_helpers() {
+    // 1. Windows device path validation (PhysicalDriveN, /dev/pdN, /dev/csmiN,M)
+    assert!(validate_device_path(r"\\.\PhysicalDrive0").is_ok());
+    assert!(validate_device_path(r"\\.\PhysicalDrive12").is_ok());
+    assert!(validate_device_path("/dev/pd0").is_ok());
+    assert!(validate_device_path("/dev/csmi0,0").is_ok());
+    assert!(validate_device_path(r"\\.\PhysicalDrive").is_err());
+    assert!(validate_device_path(r"\\.\PhysicalDrive0\..\evil").is_err());
+    assert!(validate_device_path(r"\\.\C:").is_err());
+    assert!(validate_device_path("/dev/csmi0;calc").is_err());
+
+    // 2. Windows drive index parsing
+    assert_eq!(parse_windows_drive_index(r"\\.\PhysicalDrive0"), Some(0));
+    assert_eq!(parse_windows_drive_index("/dev/pd3"), Some(3));
+    assert_eq!(parse_windows_drive_index("/dev/sda"), Some(0));
+    assert_eq!(parse_windows_drive_index("/dev/sdb"), Some(1));
+    assert_eq!(parse_windows_drive_index("/dev/nvme0"), None);
+
+    // 3. Windows bundle matching by serial and drive index, refusing RAID passthrough targets
+    let mut win_bundles = std::collections::HashMap::new();
+    win_bundles.insert(
+        "/dev/pd0".to_string(),
+        BlockDeviceBundle {
+            block_name: "PhysicalDrive0".to_string(),
+            smart_device_node: "/dev/pd0".to_string(),
+            partitions: Vec::new(),
+            sysfs: SysfsInfo {
+                block_name: Some("PhysicalDrive0".to_string()),
+                lsblk_serial: Some("S64G_NX0T_123456".to_string()),
+                ..Default::default()
+            },
+            hwmon_sensors: Vec::new(),
+        },
+    );
+    win_bundles.insert(
+        "/dev/pd1".to_string(),
+        BlockDeviceBundle {
+            block_name: "PhysicalDrive1".to_string(),
+            smart_device_node: "/dev/pd1".to_string(),
+            partitions: Vec::new(),
+            sysfs: SysfsInfo {
+                block_name: Some("PhysicalDrive1".to_string()),
+                lsblk_serial: Some("WD-WCC6Y1234567".to_string()),
+                ..Default::default()
+            },
+            hwmon_sensors: Vec::new(),
+        },
+    );
+
+    let nvme_match =
+        find_bundle_for_disk(&win_bundles, "/dev/nvme0", "nvme", Some("S64G-NX0T-123456"));
+    assert_eq!(
+        nvme_match.map(|b| b.block_name.as_str()),
+        Some("PhysicalDrive0")
+    );
+    let sata_match = find_bundle_for_disk(&win_bundles, "/dev/sdb", "sat", None);
+    assert_eq!(
+        sata_match.map(|b| b.block_name.as_str()),
+        Some("PhysicalDrive1")
+    );
+    assert!(find_bundle_for_disk(&win_bundles, "/dev/csmi0,0", "megaraid,0", None).is_none());
+
+    // 4. Windows BCP-47 locale format parsing
+    assert_eq!(parse_locale_string("pt-BR"), Some(Language::PtBr));
+    assert_eq!(parse_locale_string("en-US"), Some(Language::En));
+    assert_eq!(parse_locale_string("zh-CN"), Some(Language::ZhCn));
 }

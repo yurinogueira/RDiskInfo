@@ -104,3 +104,63 @@ jobs:
           name: rdiskinfo-linux-x86_64
           path: target/release/rdiskinfo
           retention-days: 7
+
+  build-and-test-windows:
+    name: Windows x86_64 Clippy, Tests & Portable Bundle
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run test suite
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Install smartmontools (smartctl.exe)
+        shell: pwsh
+        run: |
+          choco install smartmontools -y --no-progress
+          $smartctl = @(
+            "C:\Program Files\smartmontools\bin\smartctl.exe",
+            "C:\Program Files (x86)\smartmontools\bin\smartctl.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $smartctl) {
+            $cmd = Get-Command smartctl.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $smartctl = $cmd.Source }
+          }
+          if (-not $smartctl) { throw "smartctl.exe not found after choco install" }
+          echo "SMARTCTL_EXE=$smartctl" >> $env:GITHUB_ENV
+
+      - name: Package portable Windows bundle & run smoke tests
+        shell: pwsh
+        run: |
+          $stage = "rdiskinfo-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\rdiskinfo.exe" "$stage\"
+          Copy-Item "$env:SMARTCTL_EXE" "$stage\smartctl.exe"
+          Copy-Item "README.md", "LICENSE" "$stage\"
+          & ".\$stage\rdiskinfo.exe" --help
+          & ".\$stage\rdiskinfo.exe" --cli --no-elevate --lang pt-br
+          & ".\$stage\rdiskinfo.exe" --json --no-elevate | Out-File -Encoding utf8 smoke.json
+          python -m json.tool smoke.json | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip" -Force
+
+      - name: Upload Windows portable bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdiskinfo-windows-x86_64
+          path: rdiskinfo-windows-x86_64.zip
+          retention-days: 7

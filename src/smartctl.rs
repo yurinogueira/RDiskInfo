@@ -1513,7 +1513,14 @@ pub fn merge_sysfs_and_partitions(
     }
 
     if let Some(block_name) = &disk.sysfs.block_name {
-        disk.block_device_node = Some(format!("/dev/{}", block_name));
+        #[cfg(target_os = "windows")]
+        {
+            disk.block_device_node = Some(format!(r"\\.\{}", block_name));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            disk.block_device_node = Some(format!("/dev/{}", block_name));
+        }
     }
 
     // Check SSD Wear Leveling Count if rotation_rate came from sysfs instead of smartctl

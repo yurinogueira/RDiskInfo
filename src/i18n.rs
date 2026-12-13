@@ -77,6 +77,22 @@ impl LanguageChoice {
 }
 
 pub fn detect_os_language() -> Language {
+    #[cfg(target_os = "windows")]
+    {
+        let mut buf = [0u16; 85];
+        let len = unsafe {
+            windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        if len > 1 {
+            let s = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+            if let Some(lang) = parse_locale_string(&s) {
+                return lang;
+            }
+        }
+    }
     for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         if let Ok(val) = env::var(var)
             && let Some(lang) = parse_locale_string(&val)
@@ -707,7 +723,7 @@ static EN: Strings = Strings {
     refresh_devices: "Refresh Devices",
     auto_refresh: "Auto Refresh",
     off: "Off",
-    elevate_privileges: "Elevate Privileges (pkexec)",
+    elevate_privileges: "Elevate Privileges",
     ascii_view: "ASCII / Hex View",
     start_self_test: "Start Self-Test",
     abort_self_test: "Abort Self-Test",
@@ -867,7 +883,7 @@ static EN: Strings = Strings {
     lbl_reads_completed: "Reads Completed",
     lbl_writes_completed: "Writes Completed",
     elev_root: "Root (native euid=0)",
-    elev_helper: "Elevated (pkexec helper active)",
+    elev_helper: "Elevated (helper active)",
     elev_unpriv: "Unprivileged (full device read access)",
     elev_denied: "Limited (Denied)",
     elev_unavail: "Limited (Unavailable)",
@@ -967,7 +983,7 @@ static PT_BR: Strings = Strings {
     refresh_devices: "Atualizar Dispositivos",
     auto_refresh: "Atualização Automática",
     off: "Desligado",
-    elevate_privileges: "Elevar Privilégios (pkexec)",
+    elevate_privileges: "Elevar Privilégios",
     ascii_view: "Visualização ASCII / Hex",
     start_self_test: "Iniciar Autoteste",
     abort_self_test: "Abortar Autoteste",
@@ -1127,7 +1143,7 @@ static PT_BR: Strings = Strings {
     lbl_reads_completed: "Leituras Concluídas",
     lbl_writes_completed: "Escritas Concluídas",
     elev_root: "Root (euid=0 nativo)",
-    elev_helper: "Elevado (helper pkexec ativo)",
+    elev_helper: "Elevado (helper ativo)",
     elev_unpriv: "Sem privilégios (acesso completo de leitura)",
     elev_denied: "Limitado (Negado)",
     elev_unavail: "Limitado (Indisponível)",
@@ -1227,7 +1243,7 @@ static ES: Strings = Strings {
     refresh_devices: "Actualizar Dispositivos",
     auto_refresh: "Actualización Automática",
     off: "Apagado",
-    elevate_privileges: "Elevar Privilegios (pkexec)",
+    elevate_privileges: "Elevar Privilegios",
     ascii_view: "Vista ASCII / Hex",
     start_self_test: "Iniciar Autoprueba",
     abort_self_test: "Cancelar Autoprueba",
@@ -1387,7 +1403,7 @@ static ES: Strings = Strings {
     lbl_reads_completed: "Lecturas Completadas",
     lbl_writes_completed: "Escrituras Completadas",
     elev_root: "Root (euid=0 nativo)",
-    elev_helper: "Elevado (helper pkexec activo)",
+    elev_helper: "Elevado (helper activo)",
     elev_unpriv: "Sin privilegios (acceso total de lectura)",
     elev_denied: "Limitado (Denegado)",
     elev_unavail: "Limitado (No disponible)",
@@ -1487,7 +1503,7 @@ static FR: Strings = Strings {
     refresh_devices: "Actualiser les disques",
     auto_refresh: "Actualisation auto",
     off: "Désactivé",
-    elevate_privileges: "Élever les privilèges (pkexec)",
+    elevate_privileges: "Élever les privilèges",
     ascii_view: "Vue ASCII / Hex",
     start_self_test: "Lancer un autotest",
     abort_self_test: "Annuler l'autotest",
@@ -1647,7 +1663,7 @@ static FR: Strings = Strings {
     lbl_reads_completed: "Lectures terminées",
     lbl_writes_completed: "Écritures terminées",
     elev_root: "Root (euid=0 natif)",
-    elev_helper: "Élevé (assistant pkexec actif)",
+    elev_helper: "Élevé (assistant actif)",
     elev_unpriv: "Non privilégié (accès lecture complet)",
     elev_denied: "Limité (Refusé)",
     elev_unavail: "Limité (Indisponible)",
@@ -1747,7 +1763,7 @@ static DE: Strings = Strings {
     refresh_devices: "Laufwerke aktualisieren",
     auto_refresh: "Auto-Aktualisierung",
     off: "Aus",
-    elevate_privileges: "Rechte anfordern (pkexec)",
+    elevate_privileges: "Rechte anfordern",
     ascii_view: "ASCII / Hex-Ansicht",
     start_self_test: "Selbsttest starten",
     abort_self_test: "Selbsttest abbrechen",
@@ -1907,7 +1923,7 @@ static DE: Strings = Strings {
     lbl_reads_completed: "Abgeschlossene Lesevorgänge",
     lbl_writes_completed: "Abgeschlossene Schreibvorgänge",
     elev_root: "Root (nativ euid=0)",
-    elev_helper: "Erhöht (pkexec-Helfer aktiv)",
+    elev_helper: "Erhöht (Helfer aktiv)",
     elev_unpriv: "Unprivilegiert (voller Lesezugriff)",
     elev_denied: "Eingeschränkt (Verweigert)",
     elev_unavail: "Eingeschränkt (Nicht verfügbar)",
@@ -2007,7 +2023,7 @@ static IT: Strings = Strings {
     refresh_devices: "Aggiorna Dispositivi",
     auto_refresh: "Aggiornamento Auto",
     off: "Disattivo",
-    elevate_privileges: "Richiedi Privilegi (pkexec)",
+    elevate_privileges: "Richiedi Privilegi",
     ascii_view: "Vista ASCII / Hex",
     start_self_test: "Avvia Autotest",
     abort_self_test: "Annulla Autotest",
@@ -2167,7 +2183,7 @@ static IT: Strings = Strings {
     lbl_reads_completed: "Letture Completate",
     lbl_writes_completed: "Scritture Completate",
     elev_root: "Root (euid=0 nativo)",
-    elev_helper: "Elevato (helper pkexec attivo)",
+    elev_helper: "Elevato (helper attivo)",
     elev_unpriv: "Non privilegiato (accesso completo)",
     elev_denied: "Limitato (Negato)",
     elev_unavail: "Limitato (Non disponibile)",
@@ -2267,7 +2283,7 @@ static JA: Strings = Strings {
     refresh_devices: "再検出",
     auto_refresh: "自動更新",
     off: "オフ",
-    elevate_privileges: "管理者権限を取得 (pkexec)",
+    elevate_privileges: "管理者権限を取得",
     ascii_view: "ASCII / HEX ビュー",
     start_self_test: "セルフテスト開始",
     abort_self_test: "セルフテスト中止",
@@ -2427,7 +2443,7 @@ static JA: Strings = Strings {
     lbl_reads_completed: "完了読込数",
     lbl_writes_completed: "完了書込数",
     elev_root: "Root (euid=0)",
-    elev_helper: "権限昇格済み (pkexec ヘルパー稼働中)",
+    elev_helper: "権限昇格済み (ヘルパー稼働中)",
     elev_unpriv: "一般権限 (全デバイス読取可能)",
     elev_denied: "制限モード (拒否)",
     elev_unavail: "制限モード (利用不可)",
@@ -2527,7 +2543,7 @@ static ZH_CN: Strings = Strings {
     refresh_devices: "刷新设备",
     auto_refresh: "自动刷新",
     off: "关闭",
-    elevate_privileges: "请求管理员权限 (pkexec)",
+    elevate_privileges: "请求管理员权限",
     ascii_view: "ASCII / 十六进制视图",
     start_self_test: "启动自检",
     abort_self_test: "中止自检",
@@ -2687,7 +2703,7 @@ static ZH_CN: Strings = Strings {
     lbl_reads_completed: "已完成读取",
     lbl_writes_completed: "已完成写入",
     elev_root: "Root (原生 euid=0)",
-    elev_helper: "已提权 (pkexec 助手已激活)",
+    elev_helper: "已提权 (助手已激活)",
     elev_unpriv: "普通权限 (完整设备读取权限)",
     elev_denied: "受限模式 (已拒绝)",
     elev_unavail: "受限模式 (不可用)",

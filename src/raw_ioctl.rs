@@ -1,39 +1,46 @@
+use std::ffi::{c_int, c_uchar, c_uint, c_ushort, c_void};
+#[cfg(target_os = "linux")]
 use std::fs::OpenOptions;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 
+#[cfg(target_os = "linux")]
 const SG_IO: libc::Ioctl = 0x2285;
-const SG_DXFER_FROM_DEV: libc::c_int = -3;
+#[cfg(target_os = "linux")]
+const SG_DXFER_FROM_DEV: c_int = -3;
 
 // _IO('N', 0x40) -> returns NSID for namespace block devices
+#[cfg(target_os = "linux")]
 const NVME_IOCTL_ID: libc::Ioctl = 0x0000_4E40;
 
 // _IOWR('N', 0x41, struct nvme_passthru_cmd) -> size 72 bytes
+#[cfg(target_os = "linux")]
 const NVME_IOCTL_ADMIN_CMD: libc::Ioctl = 0xC048_4E41;
 
 #[repr(C)]
 pub struct SgIoHdr {
-    pub interface_id: libc::c_int,
-    pub dxfer_direction: libc::c_int,
-    pub cmd_len: libc::c_uchar,
-    pub mx_sb_len: libc::c_uchar,
-    pub iovec_count: libc::c_ushort,
-    pub dxfer_len: libc::c_uint,
-    pub dxferp: *mut libc::c_void,
-    pub cmdp: *mut libc::c_uchar,
-    pub sbp: *mut libc::c_uchar,
-    pub timeout: libc::c_uint,
-    pub flags: libc::c_uint,
-    pub pack_id: libc::c_int,
-    pub usr_ptr: *mut libc::c_void,
-    pub status: libc::c_uchar,
-    pub masked_status: libc::c_uchar,
-    pub msg_status: libc::c_uchar,
-    pub sb_len_wr: libc::c_uchar,
-    pub host_status: libc::c_ushort,
-    pub driver_status: libc::c_ushort,
-    pub resid: libc::c_int,
-    pub duration: libc::c_uint,
-    pub info: libc::c_uint,
+    pub interface_id: c_int,
+    pub dxfer_direction: c_int,
+    pub cmd_len: c_uchar,
+    pub mx_sb_len: c_uchar,
+    pub iovec_count: c_ushort,
+    pub dxfer_len: c_uint,
+    pub dxferp: *mut c_void,
+    pub cmdp: *mut c_uchar,
+    pub sbp: *mut c_uchar,
+    pub timeout: c_uint,
+    pub flags: c_uint,
+    pub pack_id: c_int,
+    pub usr_ptr: *mut c_void,
+    pub status: c_uchar,
+    pub masked_status: c_uchar,
+    pub msg_status: c_uchar,
+    pub sb_len_wr: c_uchar,
+    pub host_status: c_ushort,
+    pub driver_status: c_ushort,
+    pub resid: c_int,
+    pub duration: c_uint,
+    pub info: c_uint,
 }
 
 impl SgIoHdr {
@@ -43,6 +50,7 @@ impl SgIoHdr {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct NvmePassthruCmd {
     opcode: u8,
@@ -65,15 +73,30 @@ struct NvmePassthruCmd {
     result: u32,
 }
 
+#[cfg(target_os = "linux")]
 const _: () = assert!(std::mem::size_of::<NvmePassthruCmd>() == 72);
 
 pub fn validate_device_path(device_path: &str) -> Result<(), String> {
+    if let Some(rest) = device_path
+        .strip_prefix(r"\\.\PhysicalDrive")
+        .or_else(|| device_path.strip_prefix(r"\\.\physicaldrive"))
+    {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(());
+        }
+        return Err("Invalid Windows PhysicalDrive path".to_string());
+    }
     let Some(rest) = device_path.strip_prefix("/dev/") else {
-        return Err("Device path must start with /dev/".to_string());
+        return Err("Device path must start with /dev/ or \\\\.\\PhysicalDrive".to_string());
     };
-    if rest.is_empty()
-        || device_path.contains("..")
-        || !rest
+    if rest.is_empty() || device_path.contains("..") {
+        return Err("Invalid characters in device path".to_string());
+    }
+    let is_csmi = rest.starts_with("csmi")
+        && rest.len() > 4
+        && rest[4..].chars().all(|c| c.is_ascii_digit() || c == ',');
+    if !is_csmi
+        && !rest
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
     {
@@ -82,6 +105,7 @@ pub fn validate_device_path(device_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_raw_smart_binary(device_path: &str) -> Result<Vec<u8>, String> {
     validate_device_path(device_path)?;
     let canon = std::fs::canonicalize(device_path)
@@ -98,7 +122,18 @@ pub fn read_raw_smart_binary(device_path: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn sg_io_succeeded(rc: libc::c_int, hdr: &SgIoHdr) -> bool {
+#[cfg(target_os = "windows")]
+pub fn read_raw_smart_binary(device_path: &str) -> Result<Vec<u8>, String> {
+    read_raw_smart_binary_windows(device_path)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_raw_smart_binary(device_path: &str) -> Result<Vec<u8>, String> {
+    validate_device_path(device_path)?;
+    Err("Raw binary SMART reads are not supported on this OS".to_string())
+}
+
+pub fn sg_io_succeeded(rc: c_int, hdr: &SgIoHdr) -> bool {
     rc == 0
         && hdr.status == 0
         && hdr.host_status == 0
@@ -159,15 +194,16 @@ pub fn build_ata_passthrough_16(
     ]
 }
 
+#[cfg(target_os = "linux")]
 fn run_sg_io(fd: std::os::fd::RawFd, cmd: &mut [u8], resp: &mut [u8]) -> bool {
     let mut sense_buf = [0u8; 32];
     let mut hdr = SgIoHdr::zeroed();
-    hdr.interface_id = 'S' as libc::c_int;
+    hdr.interface_id = 'S' as c_int;
     hdr.dxfer_direction = SG_DXFER_FROM_DEV;
     hdr.cmd_len = cmd.len() as u8;
     hdr.mx_sb_len = sense_buf.len() as u8;
     hdr.dxfer_len = resp.len() as u32;
-    hdr.dxferp = resp.as_mut_ptr().cast::<libc::c_void>();
+    hdr.dxferp = resp.as_mut_ptr().cast::<c_void>();
     hdr.cmdp = cmd.as_mut_ptr();
     hdr.sbp = sense_buf.as_mut_ptr();
     hdr.timeout = 20_000;
@@ -176,6 +212,7 @@ fn run_sg_io(fd: std::os::fd::RawFd, cmd: &mut [u8], resp: &mut [u8]) -> bool {
     sg_io_succeeded(rc, &hdr)
 }
 
+#[cfg(target_os = "linux")]
 fn run_ata_pio_read(
     fd: std::os::fd::RawFd,
     feature: u8,
@@ -207,6 +244,7 @@ fn run_ata_pio_read(
     run_sg_io(fd, &mut cmd16, resp)
 }
 
+#[cfg(target_os = "linux")]
 fn read_ata_scsi_raw_data(device_path: &str) -> Result<Vec<u8>, String> {
     let file = OpenOptions::new()
         .read(true)
@@ -250,6 +288,7 @@ fn read_ata_scsi_raw_data(device_path: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_nvme_raw_data(device_path: &str) -> Result<Vec<u8>, String> {
     let file = OpenOptions::new()
         .read(true)
@@ -348,6 +387,241 @@ fn read_nvme_raw_data(device_path: &str) -> Result<Vec<u8>, String> {
             "NVME_IOCTL_ADMIN_CMD failed on {} (errno={})",
             device_path,
             std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_raw_smart_binary_windows(device_path: &str) -> Result<Vec<u8>, String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+
+    validate_device_path(device_path)?;
+
+    let Some(drive_idx) = crate::sysfs::parse_windows_drive_index(device_path).or_else(|| {
+        device_path.strip_prefix("/dev/nvme").and_then(|s| {
+            s.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .ok()
+        })
+    }) else {
+        return Err(format!(
+            "Raw binary view is not supported for controller target {}",
+            device_path
+        ));
+    };
+
+    let win_path = format!(r"\\.\PhysicalDrive{}", drive_idx);
+    let wide: Vec<u16> = OsString::from(&win_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return Err(format!("Failed to open {} (err {})", win_path, unsafe {
+            GetLastError()
+        }));
+    }
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+
+    let is_nvme = device_path.contains("nvme");
+    let mut result = Vec::new();
+
+    if is_nvme {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct StorageProtocolSpecificData {
+            protocol_type: i32,
+            data_type: u32,
+            protocol_data_request_value: u32,
+            protocol_data_request_sub_value: u32,
+            protocol_data_offset: u32,
+            protocol_data_length: u32,
+            fixed_protocol_return_data: u32,
+            sub_value2: u32,
+            sub_value3: u32,
+            sub_value4: u32,
+        }
+
+        #[repr(C)]
+        struct NvmeQueryBuf {
+            property_id: i32,
+            query_type: i32,
+            protocol_data: StorageProtocolSpecificData,
+            data: [u8; 4096],
+        }
+
+        const STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY: i32 = 49;
+        const STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY: i32 = 50;
+        const PROTOCOL_TYPE_NVME: i32 = 3;
+        const NVME_DATA_TYPE_IDENTIFY: u32 = 1;
+        const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
+
+        let mut query_nvme =
+            |data_type: u32, req_val: u32, sub_val: u32, data_len: usize| -> Option<Vec<u8>> {
+                for prop_id in [
+                    STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY,
+                    STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY,
+                ] {
+                    let mut buf: NvmeQueryBuf = unsafe { std::mem::zeroed() };
+                    buf.property_id = prop_id;
+                    buf.query_type = 0; // PropertyStandardQuery
+                    buf.protocol_data.protocol_type = PROTOCOL_TYPE_NVME;
+                    buf.protocol_data.data_type = data_type;
+                    buf.protocol_data.protocol_data_request_value = req_val;
+                    buf.protocol_data.protocol_data_request_sub_value = sub_val;
+                    buf.protocol_data.protocol_data_offset =
+                        std::mem::size_of::<StorageProtocolSpecificData>() as u32;
+                    buf.protocol_data.protocol_data_length = data_len as u32;
+
+                    let total_sz =
+                        8 + std::mem::size_of::<StorageProtocolSpecificData>() + data_len;
+                    let mut returned: u32 = 0;
+                    let ok = unsafe {
+                        DeviceIoControl(
+                            handle,
+                            IOCTL_STORAGE_QUERY_PROPERTY,
+                            (&buf as *const NvmeQueryBuf).cast(),
+                            total_sz as u32,
+                            (&mut buf as *mut NvmeQueryBuf).cast(),
+                            total_sz as u32,
+                            &mut returned,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if ok != 0 && (returned as usize) >= total_sz {
+                        return Some(buf.data[..data_len].to_vec());
+                    }
+                }
+                None
+            };
+
+        // 1. SMART / Health Information Log (LID = 0x02, 512 bytes)
+        if let Some(log) = query_nvme(NVME_DATA_TYPE_LOG_PAGE, 0x02, 0xFFFF_FFFF, 512)
+            .or_else(|| query_nvme(NVME_DATA_TYPE_LOG_PAGE, 0x02, 0, 512))
+        {
+            result.extend_from_slice(&log);
+        }
+        // 2. Identify Controller (CNS = 1, 4096 bytes)
+        if let Some(id_ctrl) = query_nvme(NVME_DATA_TYPE_IDENTIFY, 1, 0, 4096) {
+            result.extend_from_slice(&id_ctrl);
+        }
+        // 3. Identify Namespace (CNS = 0, NSID = 1, 4096 bytes)
+        if let Some(id_ns) = query_nvme(NVME_DATA_TYPE_IDENTIFY, 0, 1, 4096) {
+            result.extend_from_slice(&id_ns);
+        }
+    } else {
+        #[repr(C, packed(1))]
+        struct SendCmdInParams {
+            c_buffer_size: u32,
+            features: u8,
+            sector_count: u8,
+            sector_number: u8,
+            cyl_low: u8,
+            cyl_high: u8,
+            drive_head: u8,
+            command: u8,
+            reserved_reg: u8,
+            b_drive_number: u8,
+            b_reserved: [u8; 3],
+            dw_reserved: [u32; 4],
+            b_buffer: [u8; 1],
+        }
+
+        #[repr(C, packed(1))]
+        struct SendCmdOutParams512 {
+            c_buffer_size: u32,
+            driver_error: u8,
+            ide_error: u8,
+            b_reserved: [u8; 2],
+            dw_reserved: [u32; 2],
+            b_buffer: [u8; 512],
+        }
+
+        const SMART_RCV_DRIVE_DATA: u32 = 0x0007_C088;
+
+        let smart_rcv = |feature: u8, cyl_low: u8, cyl_high: u8, cmd: u8| -> Option<[u8; 512]> {
+            let mut in_p: SendCmdInParams = unsafe { std::mem::zeroed() };
+            in_p.c_buffer_size = 512;
+            in_p.features = feature;
+            in_p.sector_count = 1;
+            in_p.sector_number = 1;
+            in_p.cyl_low = cyl_low;
+            in_p.cyl_high = cyl_high;
+            in_p.drive_head = 0xA0;
+            in_p.command = cmd;
+            in_p.b_drive_number = drive_idx as u8;
+
+            let mut out_p: SendCmdOutParams512 = unsafe { std::mem::zeroed() };
+            let mut returned: u32 = 0;
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle,
+                    SMART_RCV_DRIVE_DATA,
+                    (&in_p as *const SendCmdInParams).cast(),
+                    std::mem::size_of::<SendCmdInParams>() as u32,
+                    (&mut out_p as *mut SendCmdOutParams512).cast(),
+                    std::mem::size_of::<SendCmdOutParams512>() as u32,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 && out_p.driver_error == 0 {
+                Some(out_p.b_buffer)
+            } else {
+                None
+            }
+        };
+
+        if let Some(buf) = smart_rcv(0xD0, 0x4F, 0xC2, 0xB0) {
+            result.extend_from_slice(&buf);
+        }
+        if let Some(buf) = smart_rcv(0xD1, 0x4F, 0xC2, 0xB0) {
+            result.extend_from_slice(&buf);
+        }
+        if let Some(buf) = smart_rcv(0x00, 0x00, 0x00, 0xEC) {
+            result.extend_from_slice(&buf);
+        }
+    }
+
+    if result.is_empty() {
+        Err(format!(
+            "Raw DeviceIoControl SMART/NVMe query failed on {} (err {})",
+            win_path,
+            unsafe { GetLastError() }
         ))
     } else {
         Ok(result)

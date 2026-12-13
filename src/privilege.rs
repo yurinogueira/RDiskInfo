@@ -4,17 +4,21 @@ use crate::smartctl::{
     ScannedDevice, evaluate_health, merge_sysfs_and_partitions, parse_scan_json,
     parse_smartctl_device_json,
 };
-use crate::sysfs::{
-    collect_block_devices, find_bundle_for_smart_device, is_raid_controller_dev_type,
-};
+use crate::sysfs::{collect_block_devices, find_bundle_for_disk, is_raid_controller_dev_type};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::env;
+#[cfg(not(target_os = "windows"))]
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(not(target_os = "windows"))]
+use std::process::{Child, ChildStdin, ChildStdout};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,10 +129,84 @@ enum HelperResponse {
     },
 }
 
+fn new_command(program: &Path) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
+
+#[cfg(unix)]
 pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_root() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == 0 || token.is_null() {
+        return false;
+    }
+    let mut elev: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
+    let mut ret_len: u32 = 0;
+    let res = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elev as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    unsafe {
+        CloseHandle(token);
+    }
+    res != 0 && elev.TokenIsElevated != 0
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn is_root() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn find_smartctl_path() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("smartctl.exe"));
+        candidates.push(dir.join("bin").join("smartctl.exe"));
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            candidates.push(dir.join("smartctl.exe"));
+        }
+    }
+    candidates.push(PathBuf::from(
+        r"C:\Program Files\smartmontools\bin\smartctl.exe",
+    ));
+    candidates.push(PathBuf::from(
+        r"C:\Program Files (x86)\smartmontools\bin\smartctl.exe",
+    ));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn find_smartctl_path() -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())
@@ -148,6 +226,7 @@ pub fn find_smartctl_path() -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -155,6 +234,7 @@ fn is_executable(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
+#[cfg(unix)]
 pub fn find_pkexec_path() -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())
@@ -174,6 +254,12 @@ pub fn find_pkexec_path() -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(unix))]
+pub fn find_pkexec_path() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
 pub fn can_prompt_elevation() -> bool {
     let has_display = env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
         || env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
@@ -181,6 +267,17 @@ pub fn can_prompt_elevation() -> bool {
     has_display || has_tty
 }
 
+#[cfg(target_os = "windows")]
+pub fn can_prompt_elevation() -> bool {
+    true
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn can_prompt_elevation() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
 pub struct HelperClient {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -188,6 +285,7 @@ pub struct HelperClient {
     alive: bool,
 }
 
+#[cfg(not(target_os = "windows"))]
 impl HelperClient {
     pub fn spawn() -> Result<Self, ElevationState> {
         let Some(pkexec) = find_pkexec_path() else {
@@ -316,6 +414,7 @@ impl HelperClient {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl Drop for HelperClient {
     fn drop(&mut self) {
         if self.alive
@@ -336,6 +435,297 @@ impl Drop for HelperClient {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub struct HelperClient {
+    writer: Option<std::fs::File>,
+    reader: BufReader<std::fs::File>,
+    process: windows_sys::Win32::Foundation::HANDLE,
+    alive: bool,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for HelperClient {}
+
+#[cfg(target_os = "windows")]
+impl HelperClient {
+    pub fn spawn() -> Result<Self, ElevationState> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        };
+        use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+        use windows_sys::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+        use windows_sys::Win32::System::Threading::{
+            CreateEventW, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        const PIPE_ACCESS_DUPLEX_FLAG: u32 = 0x0000_0003;
+        const FILE_FLAG_OVERLAPPED_FLAG: u32 = 0x4000_0000;
+        const ERROR_CANCELLED_CODE: u32 = 1223;
+        const ERROR_IO_PENDING_CODE: u32 = 997;
+        const ERROR_PIPE_CONNECTED_CODE: u32 = 535;
+        static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        fn to_wide_z(s: &str) -> Vec<u16> {
+            OsString::from(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let exe = env::current_exe().map_err(|e| ElevationState::Unavailable {
+            message: format!("Failed to locate executable: {}", e),
+        })?;
+        let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pipe_name = format!(r"\\.\pipe\rdiskinfo-helper-{}-{}", std::process::id(), seq);
+        let pipe_w = to_wide_z(&pipe_name);
+
+        let pipe_handle = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX_FLAG | FILE_FLAG_OVERLAPPED_FLAG,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if pipe_handle == INVALID_HANDLE_VALUE || pipe_handle.is_null() {
+            return Err(ElevationState::Unavailable {
+                message: format!("Failed to create IPC pipe (err {})", unsafe {
+                    GetLastError()
+                }),
+            });
+        }
+
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            unsafe {
+                CloseHandle(pipe_handle);
+            }
+            return Err(ElevationState::Unavailable {
+                message: "Failed to create pipe event".to_string(),
+            });
+        }
+
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        overlapped.hEvent = event;
+        let conn_rc = unsafe { ConnectNamedPipe(pipe_handle, &mut overlapped) };
+        let conn_err = if conn_rc == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        if conn_rc == 0
+            && conn_err != ERROR_IO_PENDING_CODE
+            && conn_err != ERROR_PIPE_CONNECTED_CODE
+        {
+            unsafe {
+                CloseHandle(event);
+                CloseHandle(pipe_handle);
+            }
+            return Err(ElevationState::Unavailable {
+                message: format!("ConnectNamedPipe failed (err {})", conn_err),
+            });
+        }
+
+        let verb_w = to_wide_z("runas");
+        let file_w = to_wide_z(&exe.to_string_lossy());
+        let params = format!("--privileged-helper --pipe {}", pipe_name);
+        let params_w = to_wide_z(&params);
+
+        let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = verb_w.as_ptr();
+        sei.lpFile = file_w.as_ptr();
+        sei.lpParameters = params_w.as_ptr();
+        sei.nShow = SW_HIDE as i32;
+
+        let launched = unsafe { ShellExecuteExW(&mut sei) };
+        if launched == 0 {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                CloseHandle(event);
+                CloseHandle(pipe_handle);
+            }
+            if err == ERROR_CANCELLED_CODE {
+                return Err(ElevationState::Denied {
+                    message: "UAC elevation cancelled by user".to_string(),
+                });
+            }
+            return Err(ElevationState::Unavailable {
+                message: format!("Failed to start elevated helper (err {})", err),
+            });
+        }
+
+        let proc_handle = sei.hProcess;
+        if conn_rc == 0 && conn_err == ERROR_IO_PENDING_CODE {
+            let wait_res = if !proc_handle.is_null() {
+                let handles: [HANDLE; 2] = [event, proc_handle];
+                unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 15_000) }
+            } else {
+                unsafe { WaitForSingleObject(event, 15_000) }
+            };
+
+            if wait_res != WAIT_OBJECT_0 {
+                unsafe {
+                    CloseHandle(event);
+                    CloseHandle(pipe_handle);
+                    if !proc_handle.is_null() {
+                        if wait_res != WAIT_OBJECT_0 + 1 {
+                            TerminateProcess(proc_handle, 1);
+                        }
+                        CloseHandle(proc_handle);
+                    }
+                }
+                return Err(if wait_res == WAIT_OBJECT_0 + 1 {
+                    ElevationState::Denied {
+                        message: "Elevated helper exited before connecting".to_string(),
+                    }
+                } else {
+                    ElevationState::Unavailable {
+                        message: "Timed out waiting for elevated helper".to_string(),
+                    }
+                });
+            }
+
+            let mut transferred: u32 = 0;
+            let ov_ok =
+                unsafe { GetOverlappedResult(pipe_handle, &overlapped, &mut transferred, 0) };
+            if ov_ok == 0 {
+                let err = unsafe { GetLastError() };
+                unsafe {
+                    CloseHandle(event);
+                    CloseHandle(pipe_handle);
+                    if !proc_handle.is_null() {
+                        TerminateProcess(proc_handle, 1);
+                        CloseHandle(proc_handle);
+                    }
+                }
+                return Err(ElevationState::Unavailable {
+                    message: format!("Pipe handshake failed (err {})", err),
+                });
+            }
+        }
+
+        unsafe {
+            CloseHandle(event);
+        }
+
+        let pipe_file = unsafe { std::fs::File::from_raw_handle(pipe_handle as _) };
+        let pipe_read = match pipe_file.try_clone() {
+            Ok(f) => f,
+            Err(e) => {
+                drop(pipe_file);
+                if !proc_handle.is_null() {
+                    unsafe {
+                        TerminateProcess(proc_handle, 1);
+                        CloseHandle(proc_handle);
+                    }
+                }
+                return Err(ElevationState::Unavailable {
+                    message: format!("Pipe clone failed: {}", e),
+                });
+            }
+        };
+
+        let mut client = Self {
+            writer: Some(pipe_file),
+            reader: BufReader::new(pipe_read),
+            process: proc_handle,
+            alive: true,
+        };
+
+        match client.request(&HelperRequest::Ping) {
+            Ok(HelperResponse::Pong) => Ok(client),
+            Ok(HelperResponse::Error { message }) => {
+                client.alive = false;
+                Err(ElevationState::Denied { message })
+            }
+            Ok(_) => {
+                client.alive = false;
+                Err(ElevationState::Unavailable {
+                    message: "Unexpected helper handshake".to_string(),
+                })
+            }
+            Err(err_msg) => {
+                client.alive = false;
+                Err(ElevationState::Denied { message: err_msg })
+            }
+        }
+    }
+
+    fn request(&mut self, req: &HelperRequest) -> Result<HelperResponse, String> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Err("Privileged helper pipe closed".to_string());
+        };
+        let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        line.push('\n');
+        writer
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("Helper write error: {}", e))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Helper flush error: {}", e))?;
+
+        let mut resp_line = String::new();
+        let n = self
+            .reader
+            .read_line(&mut resp_line)
+            .map_err(|e| format!("Helper read error: {}", e))?;
+        if n == 0 {
+            return Err("Privileged helper closed connection".to_string());
+        }
+        serde_json::from_str::<HelperResponse>(&resp_line)
+            .map_err(|e| format!("Invalid helper JSON: {}", e))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for HelperClient {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+
+        if self.alive
+            && let Some(mut writer) = self.writer.take()
+            && let Ok(mut msg) = serde_json::to_string(&HelperRequest::Shutdown)
+        {
+            msg.push('\n');
+            let _ = writer.write_all(msg.as_bytes());
+            let _ = writer.flush();
+        } else {
+            self.writer.take();
+        }
+
+        if !self.process.is_null() {
+            let waited = unsafe { WaitForSingleObject(self.process, 150) };
+            if waited != WAIT_OBJECT_0 {
+                unsafe {
+                    TerminateProcess(self.process, 1);
+                    WaitForSingleObject(self.process, 100);
+                }
+            }
+            unsafe {
+                CloseHandle(self.process);
+            }
+            self.process = std::ptr::null_mut();
+        }
     }
 }
 
@@ -422,10 +812,16 @@ impl BackendManager {
             }
         }
 
+        #[cfg(not(target_os = "windows"))]
         let can_read_all_unpriv = !candidate_nodes.is_empty()
             && candidate_nodes
                 .iter()
                 .all(|node| OpenOptions::new().read(true).open(node).is_ok());
+        #[cfg(target_os = "windows")]
+        let can_read_all_unpriv = {
+            let _ = &candidate_nodes;
+            false
+        };
 
         let (elevation, smartctl_version, raw_outputs) = if is_root() {
             let (ver, outs) = run_smartctl_scan_all_direct(&smartctl_bin, &bundle_nodes);
@@ -505,8 +901,10 @@ impl BackendManager {
                 {
                     covered_nodes.insert(disk.device_node.clone());
                 }
+                let serial_opt =
+                    (!disk.serial_number.is_empty()).then_some(disk.serial_number.as_str());
                 if let Some(bundle) =
-                    find_bundle_for_smart_device(&bundles, &disk.device_node, &disk.device_type)
+                    find_bundle_for_disk(&bundles, &disk.device_node, &disk.device_type, serial_opt)
                 {
                     covered_nodes.insert(bundle.smart_device_node.clone());
                     merge_sysfs_and_partitions(
@@ -564,7 +962,11 @@ impl BackendManager {
 
     pub fn read_raw_binary(&self, device_path: &str) -> Result<Vec<u8>, String> {
         validate_device_path(device_path)?;
-        if is_root() || OpenOptions::new().read(true).open(device_path).is_ok() {
+        #[cfg(not(target_os = "windows"))]
+        let can_open_direct = OpenOptions::new().read(true).open(device_path).is_ok();
+        #[cfg(target_os = "windows")]
+        let can_open_direct = false;
+        if is_root() || can_open_direct {
             return read_raw_smart_binary(device_path);
         }
         self.ensure_elevated()
@@ -596,7 +998,7 @@ impl BackendManager {
 
         let (exit_code, stdout, stderr) = if is_root() {
             let smartctl = find_smartctl_path().ok_or("smartctl not found")?;
-            let out = Command::new(smartctl)
+            let out = new_command(&smartctl)
                 .args(&args)
                 .output()
                 .map_err(|e| e.to_string())?;
@@ -638,7 +1040,7 @@ impl BackendManager {
         let args = build_abort_self_test_args(device_path, dev_type)?;
         let (exit_code, stdout, stderr) = if is_root() {
             let smartctl = find_smartctl_path().ok_or("smartctl not found")?;
-            let out = Command::new(smartctl)
+            let out = new_command(&smartctl)
                 .args(&args)
                 .output()
                 .map_err(|e| e.to_string())?;
@@ -858,7 +1260,7 @@ fn build_unprivileged_disks(
 }
 
 fn run_smartctl_scan(smartctl_bin: &Path) -> Vec<ScannedDevice> {
-    let Ok(out) = Command::new(smartctl_bin)
+    let Ok(out) = new_command(smartctl_bin)
         .args(["--scan", "--json"])
         .output()
     else {
@@ -869,7 +1271,7 @@ fn run_smartctl_scan(smartctl_bin: &Path) -> Vec<ScannedDevice> {
 }
 
 fn get_smartctl_version(smartctl_bin: &Path) -> Option<String> {
-    let out = Command::new(smartctl_bin).arg("--version").output().ok()?;
+    let out = new_command(smartctl_bin).arg("--version").output().ok()?;
     let txt = String::from_utf8_lossy(&out.stdout);
     txt.lines().next().map(|l| l.trim().to_string())
 }
@@ -920,14 +1322,19 @@ fn run_smartctl_scan_all_direct(
 ) -> (Option<String>, Vec<SmartctlScanDeviceOutput>) {
     let version = get_smartctl_version(smartctl_bin);
     let scanned = run_smartctl_scan(smartctl_bin);
-    let targets = collect_scan_targets(scanned, extra_nodes);
+    let extra = if cfg!(target_os = "windows") && !scanned.is_empty() {
+        &[]
+    } else {
+        extra_nodes
+    };
+    let targets = collect_scan_targets(scanned, extra);
 
     let mut outputs = Vec::new();
     for (node, dev_type) in targets {
         if validate_device_path(&node).is_err() {
             continue;
         }
-        let mut cmd = Command::new(smartctl_bin);
+        let mut cmd = new_command(smartctl_bin);
         cmd.arg("-x").arg("--json=o");
         if !dev_type.is_empty() && dev_type != "scsi" {
             // Let smartctl probe SATA behind scsi automatically unless explicit non-scsi type
@@ -950,11 +1357,18 @@ fn run_smartctl_scan_all_direct(
 }
 
 /// Entry point when invoked with `--privileged-helper`.
-/// Reads newline-delimited JSON commands from stdin and writes JSON responses to stdout.
+/// Reads newline-delimited JSON commands from stdin (or a Windows named pipe via `--pipe <name>`)
+/// and writes JSON responses back.
 pub fn run_privileged_helper() -> i32 {
+    let pipe_arg = env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--pipe")
+        .map(|w| w[1].clone());
+
     if !is_root() {
         let resp = HelperResponse::Error {
-            message: "Helper must run with root privileges".to_string(),
+            message: "Helper must run with root/administrator privileges".to_string(),
         };
         if let Ok(s) = serde_json::to_string(&resp) {
             println!("{}", s);
@@ -966,16 +1380,43 @@ pub fn run_privileged_helper() -> i32 {
         let resp = HelperResponse::Error {
             message: "smartctl binary not found".to_string(),
         };
-        if let Ok(s) = serde_json::to_string(&resp) {
+        if let Some(ref pipe_name) = pipe_arg
+            && let Ok(mut pipe) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe_name)
+        {
+            let _ = send_helper_resp(&mut pipe, &resp);
+        } else if let Ok(s) = serde_json::to_string(&resp) {
             println!("{}", s);
         }
         return 1;
     };
 
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    if let Some(pipe_name) = pipe_arg {
+        let Ok(pipe) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe_name)
+        else {
+            return 1;
+        };
+        let Ok(pipe_read) = pipe.try_clone() else {
+            return 1;
+        };
+        let mut writer = pipe;
+        handle_helper_loop(BufReader::new(pipe_read), &mut writer, &smartctl_bin);
+    } else {
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+        handle_helper_loop(stdin.lock(), &mut stdout, &smartctl_bin);
+    }
 
-    for line_res in stdin.lock().lines() {
+    0
+}
+
+fn handle_helper_loop<R: BufRead, W: Write>(reader: R, writer: &mut W, smartctl_bin: &Path) {
+    for line_res in reader.lines() {
         let Ok(line) = line_res else {
             break;
         };
@@ -986,7 +1427,7 @@ pub fn run_privileged_helper() -> i32 {
             Ok(r) => r,
             Err(e) => {
                 let _ = send_helper_resp(
-                    &mut stdout,
+                    writer,
                     &HelperResponse::Error {
                         message: format!("Invalid request: {}", e),
                     },
@@ -998,7 +1439,7 @@ pub fn run_privileged_helper() -> i32 {
         let resp = match req {
             HelperRequest::Ping => HelperResponse::Pong,
             HelperRequest::Shutdown => {
-                let _ = send_helper_resp(&mut stdout, &HelperResponse::Pong);
+                let _ = send_helper_resp(writer, &HelperResponse::Pong);
                 break;
             }
             HelperRequest::ScanAll => {
@@ -1007,7 +1448,7 @@ pub fn run_privileged_helper() -> i32 {
                     .values()
                     .map(|b| b.smart_device_node.clone())
                     .collect();
-                let (ver, devices) = run_smartctl_scan_all_direct(&smartctl_bin, &extra);
+                let (ver, devices) = run_smartctl_scan_all_direct(smartctl_bin, &extra);
                 HelperResponse::ScanResult {
                     smartctl_version: ver,
                     devices,
@@ -1027,7 +1468,7 @@ pub fn run_privileged_helper() -> i32 {
                 test_type,
             } => match build_start_self_test_args(&device_path, &dev_type, &test_type) {
                 Err(e) => HelperResponse::Error { message: e },
-                Ok(args) => match Command::new(&smartctl_bin).args(&args).output() {
+                Ok(args) => match new_command(smartctl_bin).args(&args).output() {
                     Ok(out) => HelperResponse::CommandOutput {
                         exit_code: out.status.code().unwrap_or(-1),
                         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -1043,7 +1484,7 @@ pub fn run_privileged_helper() -> i32 {
                 dev_type,
             } => match build_abort_self_test_args(&device_path, &dev_type) {
                 Err(e) => HelperResponse::Error { message: e },
-                Ok(args) => match Command::new(&smartctl_bin).args(&args).output() {
+                Ok(args) => match new_command(smartctl_bin).args(&args).output() {
                     Ok(out) => HelperResponse::CommandOutput {
                         exit_code: out.status.code().unwrap_or(-1),
                         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -1056,15 +1497,13 @@ pub fn run_privileged_helper() -> i32 {
             },
         };
 
-        if send_helper_resp(&mut stdout, &resp).is_err() {
+        if send_helper_resp(writer, &resp).is_err() {
             break;
         }
     }
-
-    0
 }
 
-fn send_helper_resp(stdout: &mut std::io::Stdout, resp: &HelperResponse) -> std::io::Result<()> {
+fn send_helper_resp<W: Write>(writer: &mut W, resp: &HelperResponse) -> std::io::Result<()> {
     let mut s = serde_json::to_string(resp).unwrap_or_else(|e| {
         format!(
             "{{\"status\":\"Error\",\"message\":\"{}\"}}",
@@ -1072,6 +1511,6 @@ fn send_helper_resp(stdout: &mut std::io::Stdout, resp: &HelperResponse) -> std:
         )
     });
     s.push('\n');
-    stdout.write_all(s.as_bytes())?;
-    stdout.flush()
+    writer.write_all(s.as_bytes())?;
+    writer.flush()
 }

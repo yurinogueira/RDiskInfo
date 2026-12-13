@@ -78,3 +78,69 @@ jobs:
             rdiskinfo-*-x86_64-linux.tar.gz \
             rdiskinfo-*-x86_64-linux.tar.gz.sha256 \
             --generate-notes
+
+  release-windows:
+    name: Build & Package Windows x86_64 Release
+    runs-on: windows-latest
+    needs: release-linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run test suite
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Install smartmontools (smartctl.exe)
+        shell: pwsh
+        run: |
+          choco install smartmontools -y --no-progress
+          $smartctl = @(
+            "C:\Program Files\smartmontools\bin\smartctl.exe",
+            "C:\Program Files (x86)\smartmontools\bin\smartctl.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $smartctl) {
+            $cmd = Get-Command smartctl.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $smartctl = $cmd.Source }
+          }
+          if (-not $smartctl) { throw "smartctl.exe not found after choco install" }
+          echo "SMARTCTL_EXE=$smartctl" >> $env:GITHUB_ENV
+
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $stage = "rdiskinfo-$tag-x86_64-windows"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\rdiskinfo.exe" "$stage\"
+          Copy-Item "$env:SMARTCTL_EXE" "$stage\smartctl.exe"
+          Copy-Item "README.md", "LICENSE" "$stage\"
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
+          $hash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdiskinfo-windows-release-archive
+          path: |
+            rdiskinfo-*-x86_64-windows.zip
+            rdiskinfo-*-x86_64-windows.zip.sha256
+
+      - name: Attach Windows assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" `
+            rdiskinfo-*-x86_64-windows.zip `
+            rdiskinfo-*-x86_64-windows.zip.sha256 `
+            --clobber
