@@ -490,7 +490,7 @@ fn read_raw_smart_binary_windows(device_path: &str) -> Result<Vec<u8>, String> {
         const NVME_DATA_TYPE_IDENTIFY: u32 = 1;
         const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
 
-        let mut query_nvme =
+        let query_nvme =
             |data_type: u32, req_val: u32, sub_val: u32, data_len: usize| -> Option<Vec<u8>> {
                 for prop_id in [
                     STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY,

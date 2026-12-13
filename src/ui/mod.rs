@@ -1298,13 +1298,28 @@ pub fn record_temperature_samples(
 }
 
 fn current_hms_label() -> String {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let res = unsafe { libc::localtime_r(&now, &mut tm) };
-    if res.is_null() {
-        format!("{}s", now.max(0))
-    } else {
-        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    #[cfg(unix)]
+    {
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let res = unsafe { libc::localtime_r(&now, &mut tm) };
+        if res.is_null() {
+            format!("{}s", now.max(0))
+        } else {
+            format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe {
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+        }
+        format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        "00:00:00".to_string()
     }
 }
 

@@ -700,17 +700,26 @@ pub fn collect_block_devices() -> HashMap<String, BlockDeviceBundle> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, DRIVE_FIXED, DRIVE_REMOVABLE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
-        OPEN_EXISTING,
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW,
+        GetLogicalDriveStringsW, GetVolumeInformationW, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::{
-        BusTypeAta, BusTypeAtapi, BusTypeNvme, BusTypeRAID, BusTypeSas, BusTypeSata, BusTypeScsi,
-        BusTypeUsb, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_STORAGE_GET_DEVICE_NUMBER,
-        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
-        STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+        IOCTL_DISK_GET_LENGTH_INFO, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
+        PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
+        STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
     };
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const BUS_TYPE_SCSI: i32 = 1;
+    const BUS_TYPE_ATAPI: i32 = 2;
+    const BUS_TYPE_ATA: i32 = 3;
+    const BUS_TYPE_USB: i32 = 7;
+    const BUS_TYPE_RAID: i32 = 8;
+    const BUS_TYPE_SAS: i32 = 10;
+    const BUS_TYPE_SATA: i32 = 11;
+    const BUS_TYPE_NVME: i32 = 17;
 
     fn to_wide_z(s: &str) -> Vec<u16> {
         OsString::from(s)
@@ -940,16 +949,14 @@ pub fn collect_block_devices() -> HashMap<String, BlockDeviceBundle> {
             sysfs.lsblk_firmware = rev;
             sysfs.lsblk_serial = serial;
             sysfs.removable = desc.RemovableMedia != 0;
-            sysfs.hotplug = desc.BusType == BusTypeUsb;
+            sysfs.hotplug = desc.BusType == BUS_TYPE_USB;
             sysfs.lsblk_tran = match desc.BusType {
-                x if x == BusTypeNvme => Some("nvme".to_string()),
-                x if x == BusTypeSata || x == BusTypeAta || x == BusTypeAtapi => {
-                    Some("sata".to_string())
-                }
-                x if x == BusTypeUsb => Some("usb".to_string()),
-                x if x == BusTypeSas => Some("sas".to_string()),
-                x if x == BusTypeScsi => Some("scsi".to_string()),
-                x if x == BusTypeRAID => Some("raid".to_string()),
+                BUS_TYPE_NVME => Some("nvme".to_string()),
+                BUS_TYPE_SATA | BUS_TYPE_ATA | BUS_TYPE_ATAPI => Some("sata".to_string()),
+                BUS_TYPE_USB => Some("usb".to_string()),
+                BUS_TYPE_SAS => Some("sas".to_string()),
+                BUS_TYPE_SCSI => Some("scsi".to_string()),
+                BUS_TYPE_RAID => Some("raid".to_string()),
                 _ => None,
             };
         }
