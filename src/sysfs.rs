@@ -690,6 +690,7 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+#[cfg(target_os = "linux")]
 fn read_u64(path: &Path) -> Option<u64> {
     read_trimmed(path)?.parse::<u64>().ok()
 }

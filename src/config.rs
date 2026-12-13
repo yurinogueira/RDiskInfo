@@ -143,12 +143,12 @@ impl AppConfig {
             if let Some(appdata) = env::var_os("APPDATA") {
                 return Some(PathBuf::from(appdata).join("rdiskinfo").join("config.json"));
             }
-            return env::var_os("USERPROFILE").map(|home| {
+            env::var_os("USERPROFILE").map(|home| {
                 PathBuf::from(home)
                     .join(".config")
                     .join("rdiskinfo")
                     .join("config.json")
-            });
+            })
         }
         #[cfg(not(target_os = "windows"))]
         {

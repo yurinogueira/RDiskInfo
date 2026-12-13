@@ -554,7 +554,7 @@ impl HelperClient {
         sei.lpVerb = verb_w.as_ptr();
         sei.lpFile = file_w.as_ptr();
         sei.lpParameters = params_w.as_ptr();
-        sei.nShow = SW_HIDE as i32;
+        sei.nShow = SW_HIDE;
 
         let launched = unsafe { ShellExecuteExW(&mut sei) };
         if launched == 0 {
