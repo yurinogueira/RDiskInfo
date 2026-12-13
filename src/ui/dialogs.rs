@@ -19,6 +19,7 @@ pub struct DialogStates {
 
     pub self_test_log_open: bool,
     pub about_open: bool,
+    pub credits_open: bool,
     pub temp_settings_open: bool,
 
     pub self_test_modal: Option<SelfTestModalState>,
@@ -564,6 +565,97 @@ pub fn show_dialogs(
                 );
             });
         dialogs.about_open = open;
+    }
+
+    if dialogs.credits_open {
+        let mut open = dialogs.credits_open;
+        let mut close_clicked = false;
+        egui::Window::new(tr.credits_title)
+            .open(&mut open)
+            .resizable(false)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Image::new(egui::include_image!("../img/logo-512.png"))
+                            .fit_to_exact_size(Vec2::splat(48.0)),
+                    );
+                    ui.vertical(|ui| {
+                        ui.heading(format!("RDiskInfo v{}", env!("CARGO_PKG_VERSION")));
+                        ui.hyperlink_to(
+                            "github.com/yurinogueira/RDiskInfo (GNU GPL v3.0+)",
+                            "https://github.com/yurinogueira/RDiskInfo",
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr.credits_intro)
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                );
+                ui.separator();
+
+                ui.label(RichText::new(tr.credits_sec_backend).strong().size(13.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("smartmontools (smartctl)")
+                            .strong()
+                            .size(12.0),
+                    );
+                    ui.label(RichText::new("— GNU GPL v2.0+ —").size(11.5));
+                    ui.hyperlink_to("smartmontools.org", "https://www.smartmontools.org/");
+                });
+                ui.label(
+                    RichText::new(tr.credits_smartctl_desc)
+                        .size(11.5)
+                        .color(palette.text_secondary),
+                );
+                if let Some(ver) = smartctl_version {
+                    ui.label(
+                        RichText::new(format!("{}: {}", tr.about_backend, ver))
+                            .size(11.0)
+                            .color(palette.accent),
+                    );
+                }
+                ui.add_space(6.0);
+
+                ui.label(
+                    RichText::new(tr.credits_sec_inspiration)
+                        .strong()
+                        .size(13.0),
+                );
+                ui.label(
+                    RichText::new(tr.credits_inspiration_desc)
+                        .size(11.5)
+                        .color(palette.text_secondary),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.hyperlink_to("CrystalDiskInfo", "https://crystalmark.info/");
+                    ui.label("•");
+                    ui.hyperlink_to("QDiskInfo", "https://github.com/edisionnano/QDiskInfo");
+                });
+                ui.add_space(6.0);
+
+                ui.label(RichText::new(tr.credits_sec_libs).strong().size(13.0));
+                ui.label(
+                    RichText::new(tr.credits_libs_desc)
+                        .size(11.5)
+                        .color(palette.text_secondary),
+                );
+                ui.hyperlink_to(
+                    "egui / eframe (emilk/egui)",
+                    "https://github.com/emilk/egui",
+                );
+
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr.close).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+        dialogs.credits_open = open && !close_clicked;
     }
 
     action

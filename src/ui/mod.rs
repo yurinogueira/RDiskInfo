@@ -809,6 +809,10 @@ impl RDiskInfoApp {
 
             // Help menu
             ui.menu_button(tr.menu_help, |ui| {
+                if ui.button(tr.menu_credits).clicked() {
+                    self.dialogs.credits_open = true;
+                    ui.close();
+                }
                 if ui.button(tr.about_app).clicked() {
                     self.dialogs.about_open = true;
                     ui.close();

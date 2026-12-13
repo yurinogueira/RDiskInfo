@@ -1644,6 +1644,10 @@ fn test_egui_headless_new_panels_and_threshold_modal() {
     };
 
     let mut open = true;
+    let mut dlg_states = DialogStates {
+        credits_open: true,
+        ..Default::default()
+    };
     let mut out = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             details_tabs::show_hardware_tab(ui, &disk, &cfg, tr, &palette);
@@ -1653,6 +1657,19 @@ fn test_egui_headless_new_panels_and_threshold_modal() {
         });
         let _ =
             dialogs::show_threshold_settings_dialog(ui.ctx(), &mut open, &mut cfg, tr, &palette);
+        let _ = dialogs::show_dialogs(
+            ui.ctx(),
+            &mut dlg_states,
+            DialogViewContext {
+                disks: std::slice::from_ref(&disk),
+                selected_idx: 0,
+                cfg: &cfg,
+                tr,
+                palette: &palette,
+                smartctl_version: Some("smartctl 7.5"),
+                elevation: &ElevationState::RootNative,
+            },
+        );
     });
     assert!(!out.shapes.is_empty());
     out.textures_delta.clear();
