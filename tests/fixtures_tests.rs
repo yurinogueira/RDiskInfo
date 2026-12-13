@@ -1190,7 +1190,7 @@ fn test_ata_link_speed_lookup_nvme_power_state_star_and_zero_temp_consistency() 
     // 1. find_ata_link_speed prefers <ancestor>/link*/ata_link/link*/sata_spd over class linkN
     let root = std::env::temp_dir().join("rdiskinfo_test_ata_link");
     let _ = std::fs::remove_dir_all(&root);
-    let dev_canon = root.join("ata3/host2/target2:0:0/2:0:0:0");
+    let dev_canon = root.join("ata3/host2/target2_0_0/2_0_0_0");
     let direct_spd_dir = root.join("ata3/link9/ata_link/link9");
     let class_dir = root.join("class_ata_link");
     std::fs::create_dir_all(&dev_canon).unwrap();
